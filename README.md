@@ -31,6 +31,23 @@ This repository is designed to support **two primary local workflows** from the 
 - **Pick Option 1 (Full Docker Compose)** if you want to spin up the entire stack with one command, do not want to manage local Python 3.14 or Node versions, or want Linux container parity matching CI.
 - **Pick Option 2 (Hybrid Host Mode)** if you are actively writing code, stepping through breakpoints in an IDE, or running tight `pytest` / Vite edit loops where native host disk I/O is faster than container bind mounts—while still developing against PostgreSQL 17.
 
+### Quick Start with `make`
+
+Run `make` (or `make help`) from the repository root to list all targets for both workflows:
+
+```bash
+# Full Docker Compose (Option 1)
+make up             # Build and start db, backend, and frontend
+make seed-docker    # Seed synthetic demo cases inside the backend container
+make check-docker   # Run all backend & frontend lint, build, test, and audit gates
+
+# Hybrid Host Mode (Option 2)
+make setup          # Create .env, start Postgres 17, install deps, migrate, and seed
+make backend        # Start Django on http://localhost:8000 (Terminal 1)
+make frontend       # Start Vite on http://localhost:5173 (Terminal 2)
+make check          # Run all host lint, build, test (+ coverage), and audit gates
+```
+
 ---
 
 ## Option 1: Full Docker Compose
