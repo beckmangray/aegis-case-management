@@ -79,7 +79,7 @@ docker compose exec backend python manage.py migrate
 # Seed six idempotent synthetic cases (SYNTH-PAT-001 .. SYNTH-PAT-006)
 docker compose exec backend python manage.py seed_cases
 
-# Backend tests with coverage (162 tests; PostgreSQL 17 required)
+# Backend tests with coverage (178 tests; PostgreSQL 17 required)
 docker compose exec backend pytest cases/tests/ --cov=cases --cov=config --cov-fail-under=80
 
 # Backend lint and dependency audit
@@ -166,7 +166,7 @@ pnpm test
 pnpm audit
 ```
 
-The backend suite runs **162 tests** across fast pure unit tests and PostgreSQL 17 integration, API, and concurrency suites.
+The backend suite runs **178 tests** (97.46% coverage) across fast pure unit tests and PostgreSQL 17 integration, API, and concurrency suites, alongside **14** frontend API-client unit tests.
 
 ---
 
@@ -251,6 +251,16 @@ Docker Compose is intended strictly for local development parity and fast onboar
 - **Security & HIPAA surface:** Fargate removes EC2 host OS/AMI patching, container runtime hardening, and host fleet compliance overhead while isolating each task in its own microVM kernel boundary.
 - **Cost reality at v1 vs. scale:** Although Fargate's raw per-vCPU rate is ~20–35% higher than EC2, a small Multi-AZ v1 service (2 tasks at `0.5 vCPU / 1 GB`) runs roughly **~$29–$36/mo** on Fargate—the same or cheaper than two Multi-AZ EC2 instances plus EBS and deploy headroom, with zero host-management TCO.
 - **Revisit trigger (zero app rewrite):** Once steady-state ECS compute grows into thousands of dollars per month with predictable utilization (or requires GPUs/host-level access), migrating to ECS on EC2 or mixed capacity providers saves ~25–45% on compute without changing application code. Full comparison in [`docs/TECHNICAL_DECISIONS.md`](docs/TECHNICAL_DECISIONS.md#when-we-deploy-to-cloud-compute-strategy-ecs-fargate-vs-ecs-on-ec2).
+
+---
+
+## Engineering Workflow: Independent Adversarial QA Loop
+
+To avoid single-author (and single-model) blind spots, we separated implementation from verification with an **independent multi-agent QA loop**:
+
+1. **Build & baseline verification:** Implemented the Django/PostgreSQL service, React SPA, and automated gates (`make check`: `ruff`, `eslint`, `tsc`, `pytest --cov`, `vitest`, `pip-audit`, `pnpm audit`).
+2. **Independent QA & live browser audit:** Ran a separate reviewer agent (Grok) with no shared implementation context against the full codebase, test coverage report, and a live browser walkthrough covering all six clinical workflow paths (create, edit, reject with note, edit in `REJECTED`, resubmit, approve, and complete).
+3. **Closed-loop hardening:** Converted every actionable finding into targeted fixes and automated regression tests—eliminating a post-commit `get_case()` read race and extra queries by prefetching inside `transaction.atomic()`, adding explicit `update_fields`, enforcing strict JSON typing and `UNKNOWN_FIELD` vs. `READ_ONLY_FIELD` error priority, tightening PostgreSQL indexes and `CheckConstraint`s (`0002_refine_indexes_and_constraints`), adding recursive log redaction and fail-closed non-local config, and guarding React list/detail fetches with `AbortController` and accessible form labels. This raised coverage to **178 backend tests (97.46%)** and **14 frontend tests** with zero lint or vulnerability findings.
 
 ---
 

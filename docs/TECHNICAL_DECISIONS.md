@@ -420,3 +420,21 @@ When promoting the containerized Django API (`Gunicorn`) from local Docker Compo
 - **Engineering TCO:** Even a few hours per month maintaining EC2 AMI patching pipelines, host vulnerability agents, and HIPAA host evidence outweighs small compute discounts at low traffic.
 - **When to revisit ECS on EC2:** Re-evaluate once steady-state ECS compute reaches **thousands of dollars per month** with predictable utilization (or if workloads require GPUs, privileged host agents, or large local NVMe scratch storage).
 
+---
+
+## Quality Engineering: Independent Adversarial QA Loop
+
+After reaching a green baseline build (`162` backend tests, `9` frontend tests, all linters and dependency audits passing), we ran a **decoupled verification pass** using an independent reviewer agent (Grok) tasked with auditing the codebase, coverage gaps, database schema, and live UI flows end to end—separating the builder context from the evaluator context.
+
+### Concrete Defect Classes Caught & Locked Down
+
+| Layer | Finding Surfaced by Independent QA | Resolution & Regression Lock |
+| --- | --- | --- |
+| **Concurrency & SQL** | Post-commit `get_case()` outside `transaction.atomic()` opened a stale-read race window and added 2 queries per write; `save()` rewrote unchanged columns. | Prefetch ordered transitions inside `transaction.atomic()` under the row lock; pass explicit `update_fields` on `update_case` and `transition_case`; verified via service tests. |
+| **API Validation** | DRF `CharField`/`IntegerField` silently coerced non-string/string JSON types; dict insertion order misclassified typo keys as `READ_ONLY_FIELD` and masked `STATUS_READ_ONLY`. | Added strict pre-DRF JSON type checks, deterministic key priority (`STATUS_READ_ONLY` → `PATIENT_REF_IMMUTABLE` → `READ_ONLY_FIELD` → `UNKNOWN_FIELD`), and trimmed unreachable guards (`serializers.py` → 97% coverage). |
+| **Schema & Indexes** | Redundant single-column indexes alongside composite/unique indexes, unused `(case, created_at)` index, missing ordering index, and enum/length rules enforced only in Python. | Added forward migration `0002_refine_indexes_and_constraints` dropping redundant/unused indexes, adding `(-created_at, -case_number)`, and enforcing PostgreSQL `CheckConstraint`s for enums and max lengths. |
+| **Ops & HIPAA Hygiene** | Top-level-only log redaction, `exc_info=True` risk on unhandled API errors, fail-open non-local `SECRET_KEY`/`DEBUG`, unused `python-json-logger`, and `seed_cases` crash if a seeded case was progressed. | Made `redact_sensitive_fields` recursive across nested structures, logged exception class + `trace_id` without frame locals, failed closed outside `APP_ENV=local`, removed the unused dependency, and made `seed_cases` warn-and-skip diverged seeded cases. |
+| **Frontend UX & Races** | Uncancelled list/detail fetches caused stale-response races and duplicate fetches on create; error and empty states rendered together; ambiguous `"Priority"` comboboxes and raw `snake_case` field errors. | Added `AbortController` guards and single-effect `listRefreshKey` coordination, separated error vs. empty rendering, mapped friendly field labels, disambiguated ARIA labels, added `noValidate` + error clearing on edit, and disabled no-op metadata saves. |
+
+Every fix was locked with automated tests, bringing the verified suite to **178 backend tests (97.46% coverage)** and **14 frontend tests** with `0` lint or security-audit issues.
+
