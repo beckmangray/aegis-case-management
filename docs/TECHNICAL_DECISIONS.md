@@ -394,3 +394,29 @@ Use this checklist when evolving the local v1 service into a regulated healthcar
 | Deployment | Non-root containers, pinned CI scans, secrets manager, managed PostgreSQL Multi-AZ | Local Docker Compose + cloud note (`ADR-006`) |
 
 Priority order after v1: (1) OIDC/RBAC and four-eyes separation of duties, (2) read-access and field-level audit logging, (3) database-level history immutability, (4) full-text search and custom sorting, (5) production container and CI hardening.
+
+---
+
+## When We Deploy to Cloud: Compute Strategy (ECS Fargate vs. ECS on EC2)
+
+When promoting the containerized Django API (`Gunicorn`) from local Docker Compose to AWS ECS, **ECS Fargate (Graviton/ARM64)** is the recommended v1 launch type over **ECS on EC2**, with a clean, zero-rewrite path to EC2 capacity providers later if compute scale justifies it.
+
+### Why ECS Fargate for v1
+- **Smaller HIPAA compliance surface:** Under the AWS shared responsibility model, AWS manages underlying host OS/AMI patching, container runtime hardening, and host rotation on Fargate (HIPAA-eligible under an AWS BAA). ECS on EC2 shifts host patching, instance rotation, and host-level audit evidence onto the engineering team.
+- **Stronger task isolation:** Every Fargate task runs in its own isolated microVM kernel boundary rather than sharing an EC2 host kernel across containers—a stronger default once real PHI enters the API.
+- **No EC2 capacity management or bin-packing:** Tasks scale directly on Application Load Balancer (ALB) request count or latency without managing EC2 Auto Scaling Groups, capacity providers, or rolling-deploy instance headroom.
+- **Zero lock-in:** Both launch types use the same stateless Django container image and ECS task definition model; moving services to ECS on EC2 (or mixing both via ECS capacity providers) is an infrastructure change, not an application rewrite.
+
+### Cost Comparison (Ballpark AWS `us-east-1`, Linux On-Demand)
+
+| Scale / Workload | ECS Fargate | ECS on EC2 | Practical takeaway |
+| --- | --- | --- | --- |
+| **Small v1 service** (2 Multi-AZ HA tasks, `0.5 vCPU / 1 GB` each) | **~$36/mo** x86 (**~$29/mo** Graviton/ARM64) | **~$34–$65+/mo** (2 instances for Multi-AZ HA, e.g., `t3.small`–`t3.medium`, plus EBS volumes and OS/deploy headroom) | Same price or cheaper on Fargate; zero host TCO. |
+| **Bursty / business-hours ops traffic** (scales down nights/weekends) | Pay only for active task CPU/RAM | Pay for idle EC2 capacity unless aggressively scaling ASGs | Fargate often beats EC2 on effective spend. |
+| **Large steady-state fleet** (e.g., 40 vCPU / 80 GB 24/7) | **~$1,440/mo** On-Demand (**~$850–$1,050/mo** Graviton + Compute Savings Plans) | **~25–45% cheaper** on pure compute when tightly bin-packed (~75–80% utilization) with Savings Plans / RIs | EC2 wins on unit compute once spend reaches thousands/mo. |
+
+### Total Cost of Ownership (TCO) & Revisit Trigger
+- **v1 bill drivers:** For an initial clinical operations service, **RDS PostgreSQL Multi-AZ, NAT Gateways, ALB, and WAF** dominate monthly AWS spend—and cost the same on Fargate or EC2.
+- **Engineering TCO:** Even a few hours per month maintaining EC2 AMI patching pipelines, host vulnerability agents, and HIPAA host evidence outweighs small compute discounts at low traffic.
+- **When to revisit ECS on EC2:** Re-evaluate once steady-state ECS compute reaches **thousands of dollars per month** with predictable utilization (or if workloads require GPUs, privileged host agents, or large local NVMe scratch storage).
+

@@ -241,11 +241,16 @@ Prioritized for production beyond the assessment build:
 
 ## Cloud Production Deployment Note
 
-Docker Compose is intended strictly for local development parity and fast onboarding—not for running production PostgreSQL inside an application container. In cloud production:
+Docker Compose is intended strictly for local development parity and fast onboarding—not for running production PostgreSQL inside an application container. When we deploy to cloud production:
 
-- **Django API:** Build a non-root Gunicorn container image and deploy it to a managed container platform (for example, AWS ECS Fargate or Google Cloud Run) behind TLS and a WAF.
+- **Django API:** Build a non-root Gunicorn container image and deploy it to **AWS ECS Fargate (Graviton/ARM64)** (or Google Cloud Run) behind TLS and a WAF.
 - **React SPA:** Compile static assets with `pnpm build` and serve them through object storage + CDN (for example, S3 + CloudFront) rather than a Vite dev server container.
 - **PostgreSQL 17:** Run on a managed cloud database (for example, AWS RDS PostgreSQL Multi-AZ or Cloud SQL) with encryption at rest, automated backups, point-in-time recovery, and a HIPAA Business Associate Agreement (BAA).
+
+### Why ECS Fargate over ECS on EC2 for v1
+- **Security & HIPAA surface:** Fargate removes EC2 host OS/AMI patching, container runtime hardening, and host fleet compliance overhead while isolating each task in its own microVM kernel boundary.
+- **Cost reality at v1 vs. scale:** Although Fargate's raw per-vCPU rate is ~20–35% higher than EC2, a small Multi-AZ v1 service (2 tasks at `0.5 vCPU / 1 GB`) runs roughly **~$29–$36/mo** on Fargate—the same or cheaper than two Multi-AZ EC2 instances plus EBS and deploy headroom, with zero host-management TCO.
+- **Revisit trigger (zero app rewrite):** Once steady-state ECS compute grows into thousands of dollars per month with predictable utilization (or requires GPUs/host-level access), migrating to ECS on EC2 or mixed capacity providers saves ~25–45% on compute without changing application code. Full comparison in [`docs/TECHNICAL_DECISIONS.md`](docs/TECHNICAL_DECISIONS.md#when-we-deploy-to-cloud-compute-strategy-ecs-fargate-vs-ecs-on-ec2).
 
 ---
 
