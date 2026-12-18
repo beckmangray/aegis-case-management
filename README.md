@@ -209,7 +209,7 @@ Full request and response schemas: [`backend/openapi.yaml`](backend/openapi.yaml
 
 ## Architecture, Key Assumptions & Trade-offs
 
-These decisions map to ADR-008 through ADR-014 in the technical decisions log.
+Full Architecture Decision Records (**ADR-001** through **ADR-014**, including alternatives considered, trade-offs, and a production HIPAA/PHI hardening reference) live in [`docs/TECHNICAL_DECISIONS.md`](docs/TECHNICAL_DECISIONS.md). Key v1 highlights:
 
 **Workflow and editing (ADR-008).** The service layer owns the state machine; Django Admin is read-only for history. `PATCH` allowlists `{title, summary, priority, assigned_to}` plus optional `expected_version` only in `DRAFT` or `REJECTED`. `patient_ref` and `status` are immutable after create. Status changes append `CaseTransition` rows inside `transaction.atomic()` with `select_for_update()`.
 
