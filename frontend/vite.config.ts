@@ -7,6 +7,9 @@ export default defineConfig(({ mode }) => {
   const apiTarget = env.VITE_API_TARGET || "http://localhost:8000";
 
   return {
+    test: {
+      environment: "node",
+    },
     plugins: [react()],
     resolve: {
       alias: {
