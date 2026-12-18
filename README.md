@@ -59,11 +59,21 @@ This repository is designed to support **two primary local workflows** from the 
 # Run Django migrations
 docker compose exec backend python manage.py migrate
 
-# Run automated backend tests against PostgreSQL 17
-docker compose exec backend pytest
+# Seed six idempotent synthetic cases (SYNTH-PAT-001 .. SYNTH-PAT-006)
+docker compose exec backend python manage.py seed_cases
 
-# Run backend linter
+# Backend tests with coverage (162 tests; PostgreSQL 17 required)
+docker compose exec backend pytest cases/tests/ --cov=cases --cov=config --cov-fail-under=80
+
+# Backend lint and dependency audit
 docker compose exec backend ruff check .
+docker compose exec backend pip-audit
+
+# Frontend build, lint, tests, and audit
+docker compose exec frontend pnpm build
+docker compose exec frontend pnpm lint
+docker compose exec frontend pnpm test
+docker compose exec frontend pnpm audit
 
 # Open a psql shell into PostgreSQL 17
 docker compose exec db psql -U aegis -d aegis_cases
@@ -107,6 +117,7 @@ docker compose down
    set -a && source ../.env && set +a
 
    .venv/bin/python manage.py migrate
+   .venv/bin/python manage.py seed_cases
    .venv/bin/python manage.py runserver 8000
    ```
 4. In a second terminal, install and run the React + TypeScript frontend on the host:
@@ -118,23 +129,96 @@ docker compose down
    ```
 5. Open `http://localhost:5173`. Vite proxies `/api` requests to `http://localhost:8000` (controlled by `VITE_API_TARGET`).
 
-### Running tests and linters on the host
+### Running tests and quality gates on the host
 
 ```bash
-# Backend tests against Docker PostgreSQL 17 (ensure `docker compose up -d db` is running)
+# Backend tests with coverage (ensure `docker compose up -d db` is running)
 cd backend
 set -a && source ../.env && set +a
-.venv/bin/pytest
+.venv/bin/pytest cases/tests/ --cov=cases --cov=config --cov-fail-under=80
 
-# Backend lint & dependency audit
+# Backend lint and dependency audit
 .venv/bin/ruff check .
 .venv/bin/pip-audit
 
-# Frontend typecheck, build, and tests
+# Frontend build, lint, tests, and audit
 cd frontend
 pnpm build
+pnpm lint
 pnpm test
+pnpm audit
 ```
+
+The backend suite runs **162 tests** across fast pure unit tests and PostgreSQL 17 integration, API, and concurrency suites.
+
+---
+
+## Workflow & API Reference
+
+### Five-state workflow
+
+The service enforces transitions in `cases/services.py` via `POST /api/cases/{id}/transitions/`. `PATCH` cannot change `status`.
+
+| From | To | Note required |
+| --- | --- | --- |
+| `DRAFT` | `IN_REVIEW` | No |
+| `IN_REVIEW` | `APPROVED` | No |
+| `IN_REVIEW` | `REJECTED` | Yes (non-whitespace) |
+| `REJECTED` | `IN_REVIEW` | No |
+| `APPROVED` | `COMPLETED` | No |
+
+Happy path: `DRAFT` → `IN_REVIEW` → `APPROVED` → `COMPLETED`. Review can reject to `REJECTED`; the author fixes metadata and resubmits to `IN_REVIEW`.
+
+### Endpoints
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/health/` | API and database readiness |
+| `GET` | `/api/cases/` | Paginated list with optional filters |
+| `POST` | `/api/cases/` | Create a case in `DRAFT` |
+| `GET` | `/api/cases/{id}/` | Detail, history, `allowed_next_statuses`, `is_editable` |
+| `PATCH` | `/api/cases/{id}/` | Metadata edit when `DRAFT` or `REJECTED` |
+| `POST` | `/api/cases/{id}/transitions/` | Apply one allowed workflow transition |
+
+**List pagination** (`GET /api/cases/`): response shape is `{count, page, page_size, total_pages, next, previous, results}`. `next` and `previous` are **relative** URL paths (for example `/api/cases/?page=2`) so the Vite proxy never exposes internal Docker hostnames.
+
+**Filters:** `?status=` and `?priority=` (validated enums). Invalid values return `400` with `INVALID_FILTER`.
+
+**Error envelope:** `{error_code, detail, fields?}`. The API uses `400` for validation, read-only field violations, and empty `{}` patches (`EMPTY_UPDATE`). It uses `409` for state conflicts (`CASE_NOT_EDITABLE`, invalid transition) and stale `expected_version` (`VERSION_CONFLICT`).
+
+Full request and response schemas: [`backend/openapi.yaml`](backend/openapi.yaml) (OpenAPI 3.1).
+
+---
+
+## Architecture, Key Assumptions & Trade-offs
+
+These decisions map to ADR-008 through ADR-014 in the technical decisions log.
+
+**Workflow and editing (ADR-008).** The service layer owns the state machine; Django Admin is read-only for history. `PATCH` allowlists `{title, summary, priority, assigned_to}` plus optional `expected_version` only in `DRAFT` or `REJECTED`. `patient_ref` and `status` are immutable after create. Status changes append `CaseTransition` rows inside `transaction.atomic()` with `select_for_update()`.
+
+**Local v1 trust model (ADR-009).** v1 runs unauthenticated with synthetic non-Protected Health Information (PHI) data only. `actor`, `created_by`, and `assigned_to` are plain strings with no server-side identity proof. OpenID Connect (OIDC), role-based access control (RBAC), and four-eyes separation of duties are explicit production follow-ups.
+
+**Identifiers and concurrency (ADR-010).** Cases use UUID primary keys. Human-readable `case_number` values come from PostgreSQL sequence `cases_case_number_seq` as `CASE-{seq:06d}`; rollbacks can leave gaps. Writers take row locks and bump `Case.version`. The API accepts optional `expected_version`; the React UI always sends it on updates and transitions.
+
+**API contract (ADR-011).** Paginated lists use relative links and validated query filters. Errors normalize to one JSON shape without stack traces or internal paths in responses.
+
+**Synthetic seed data (ADR-012).** `manage.py seed_cases` is idempotent on `(patient_ref, title)` for `SYNTH-PAT-001` through `SYNTH-PAT-006`. It routes through the same services as the HTTP API.
+
+**Frontend scope (ADR-013).** The Single-Page Application (SPA) keeps runtime deps to `react` and `react-dom`. A typed `fetch` client implements the contract; Vitest covers client behavior.
+
+**Audit trail and logging (ADR-014).** Each transition gets a monotonic `CaseTransition.sequence` per case. The ORM blocks queryset and instance updates to history rows. `config/logging.py` redacts PHI-shaped field names in structlog events. Production still needs database-level `REVOKE` and append-only triggers on `cases_casetransition`.
+
+---
+
+## Unfinished Work & Next Steps
+
+Prioritized for production beyond the assessment build:
+
+1. **OIDC/SSO + RBAC + four-eyes separation of duties** — Authenticate users; enforce who may submit, approve, or complete a case; block same-actor approve paths where policy requires it.
+2. **Field-level metadata audit and HIPAA read-access audit logs** — Record before/after on `PATCH` fields; log every PHI-bearing read with user, case, and purpose.
+3. **PostgreSQL immutability on `cases_casetransition`** — `REVOKE UPDATE, DELETE` on the history table plus an append-only trigger as the backstop to ORM guards.
+4. **Full-text search and custom sorting** — Index titles and summaries; support operational sort orders beyond default list pagination.
+5. **Production container and CI hardening** — Non-root images, pinned vulnerability scans in pipeline, secrets manager integration, and readiness probes aligned with managed PostgreSQL.
 
 ---
 
