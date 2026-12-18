@@ -5,7 +5,7 @@ from __future__ import annotations
 from django.contrib import admin
 from django.db import DatabaseError, connection
 from django.http import HttpRequest, JsonResponse
-from django.urls import path
+from django.urls import include, path
 
 
 def health_check(_request: HttpRequest) -> JsonResponse:
@@ -32,7 +32,46 @@ def health_check(_request: HttpRequest) -> JsonResponse:
     return JsonResponse({"status": "ok", "database": "ok"}, status=200)
 
 
+def handler404(request: HttpRequest, exception: Exception) -> JsonResponse:
+    """Return JSON for unmatched routes instead of Django HTML pages.
+
+    Args:
+        request: Incoming HTTP request.
+        exception: Resolver exception raised by Django.
+
+    Returns:
+        JSON 404 response with stable error fields.
+    """
+    del request, exception
+    return JsonResponse(
+        {
+            "error_code": "NOT_FOUND",
+            "detail": "The requested endpoint was not found.",
+        },
+        status=404,
+    )
+
+
+def handler500(_request: HttpRequest) -> JsonResponse:
+    """Return JSON for unhandled server errors.
+
+    Args:
+        _request: Incoming HTTP request.
+
+    Returns:
+        JSON 500 response with stable error fields.
+    """
+    return JsonResponse(
+        {
+            "error_code": "INTERNAL_SERVER_ERROR",
+            "detail": "An unexpected internal error occurred.",
+        },
+        status=500,
+    )
+
+
 urlpatterns = [
     path("admin/", admin.site.urls),
     path("api/health/", health_check, name="health-check"),
+    path("api/", include("cases.urls")),
 ]

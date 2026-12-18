@@ -1,0 +1,1 @@
+"""Clinical case management domain application."""
