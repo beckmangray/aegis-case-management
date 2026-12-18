@@ -1,5 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
-import { ApiClientError, getCase, listCases } from "@/api/cases";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ApiClientError,
+  getCase,
+  isAbortError,
+  listCases,
+  toApiClientError,
+} from "@/api/cases";
 import {
   CaseListPane,
   type PriorityFilter,
@@ -24,112 +30,98 @@ export function App() {
   const [cases, setCases] = useState<CaseSummary[]>([]);
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
+  const [listRefreshKey, setListRefreshKey] = useState(0);
   const [selectedCaseId, setSelectedCaseId] = useState<string | null>(null);
   const [caseDetail, setCaseDetail] = useState<CaseDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<ApiClientError | null>(null);
-
-  const refreshList = useCallback(async () => {
-    setListLoading(true);
-    setListError(null);
-    try {
-      const data = await listCases({
-        page,
-        page_size: DEFAULT_PAGE_SIZE,
-        status: statusFilter === "ALL" ? undefined : statusFilter,
-        priority: priorityFilter === "ALL" ? undefined : priorityFilter,
-      });
-      setCases(data.results);
-      setCount(data.count);
-      setTotalPages(Math.max(1, data.total_pages));
-    } catch (error) {
-      const message =
-        error instanceof ApiClientError ? error.detail : "Unable to load the case list.";
-      setListError(message);
-      setCases([]);
-    } finally {
-      setListLoading(false);
-    }
-  }, [page, priorityFilter, statusFilter]);
-
-  const loadDetail = useCallback(async (caseId: string) => {
-    setDetailLoading(true);
-    setDetailError(null);
-    try {
-      const detail = await getCase(caseId);
-      setCaseDetail(detail);
-    } catch (error) {
-      setCaseDetail(null);
-      setDetailError(error instanceof ApiClientError ? error : null);
-    } finally {
-      setDetailLoading(false);
-    }
-  }, []);
+  const detailAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     void (async () => {
       setListLoading(true);
       setListError(null);
       try {
-        const data = await listCases({
-          page,
-          page_size: DEFAULT_PAGE_SIZE,
-          status: statusFilter === "ALL" ? undefined : statusFilter,
-          priority: priorityFilter === "ALL" ? undefined : priorityFilter,
-        });
-        if (cancelled) {
-          return;
-        }
+        const data = await listCases(
+          {
+            page,
+            page_size: DEFAULT_PAGE_SIZE,
+            status: statusFilter === "ALL" ? undefined : statusFilter,
+            priority: priorityFilter === "ALL" ? undefined : priorityFilter,
+          },
+          controller.signal,
+        );
         setCases(data.results);
         setCount(data.count);
         setTotalPages(Math.max(1, data.total_pages));
       } catch (error) {
-        if (cancelled) {
+        if (isAbortError(error)) {
           return;
         }
-        const message =
-          error instanceof ApiClientError ? error.detail : "Unable to load the case list.";
-        setListError(message);
+        const apiError = toApiClientError(error, "Unable to load the case list.");
+        setListError(apiError.detail);
         setCases([]);
       } finally {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setListLoading(false);
         }
       }
     })();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [page, priorityFilter, statusFilter]);
+  }, [page, priorityFilter, statusFilter, listRefreshKey]);
+
+  const loadDetail = useCallback(async (caseId: string) => {
+    detailAbortRef.current?.abort();
+    const controller = new AbortController();
+    detailAbortRef.current = controller;
+
+    setDetailLoading(true);
+    setDetailError(null);
+    try {
+      const detail = await getCase(caseId, controller.signal);
+      if (detailAbortRef.current === controller) {
+        setCaseDetail(detail);
+      }
+    } catch (error) {
+      if (isAbortError(error)) {
+        return;
+      }
+      if (detailAbortRef.current === controller) {
+        setCaseDetail(null);
+        setDetailError(toApiClientError(error, "Unable to load case detail."));
+      }
+    } finally {
+      if (detailAbortRef.current === controller) {
+        setDetailLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      detailAbortRef.current?.abort();
+    };
+  }, []);
 
   const handleCaseUpdated = (detail: CaseDetail) => {
     setCaseDetail(detail);
-    void refreshList();
+    setListRefreshKey((k) => k + 1);
   };
 
   const handleCaseCreated = (detail: CaseDetail) => {
+    detailAbortRef.current?.abort();
+    detailAbortRef.current = null;
+    setDetailLoading(false);
+    setDetailError(null);
     setStatusFilter("ALL");
     setPriorityFilter("ALL");
     setPage(1);
     setSelectedCaseId(detail.id);
     setCaseDetail(detail);
-    void (async () => {
-      try {
-        const data = await listCases({
-          page: 1,
-          page_size: DEFAULT_PAGE_SIZE,
-        });
-        setCases(data.results);
-        setCount(data.count);
-        setTotalPages(Math.max(1, data.total_pages));
-        setListError(null);
-      } catch (error) {
-        const message =
-          error instanceof ApiClientError ? error.detail : "Unable to refresh the case list.";
-        setListError(message);
-      }
-    })();
+    setListRefreshKey((k) => k + 1);
   };
 
   return (

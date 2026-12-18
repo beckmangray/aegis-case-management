@@ -3,7 +3,9 @@ import {
   ApiClientError,
   createCase,
   getCase,
+  isAbortError,
   listCases,
+  toApiClientError,
   transitionCase,
   updateCase,
 } from "@/api/cases";
@@ -264,5 +266,55 @@ describe("ApiClientError parsing", () => {
       status: 0,
       errorCode: "NETWORK_ERROR",
     });
+  });
+});
+
+describe("isAbortError", () => {
+  it("returns true only for AbortError DOMExceptions", () => {
+    expect(isAbortError(new DOMException("aborted", "AbortError"))).toBe(true);
+    expect(isAbortError(new DOMException("other", "NetworkError"))).toBe(false);
+    expect(isAbortError(new Error("offline"))).toBe(false);
+    expect(isAbortError(null)).toBe(false);
+  });
+});
+
+describe("toApiClientError", () => {
+  it("returns the same ApiClientError instance when already structured", () => {
+    const existing = new ApiClientError(409, "VERSION_CONFLICT", "Version mismatch.");
+    expect(toApiClientError(existing, "Fallback.")).toBe(existing);
+  });
+
+  it("wraps unexpected values with UNEXPECTED_ERROR and the fallback detail", () => {
+    const wrapped = toApiClientError(new TypeError("boom"), "Something went wrong.");
+    expect(wrapped).toBeInstanceOf(ApiClientError);
+    expect(wrapped.status).toBe(0);
+    expect(wrapped.errorCode).toBe("UNEXPECTED_ERROR");
+    expect(wrapped.detail).toBe("Something went wrong.");
+  });
+});
+
+describe("AbortSignal handling", () => {
+  it("passes signal into listCases fetch init", async () => {
+    const controller = new AbortController();
+    const abortError = new DOMException("The operation was aborted.", "AbortError");
+    const fetchMock = vi.fn().mockRejectedValue(abortError);
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(listCases({ page: 1, page_size: 20 }, controller.signal)).rejects.toBe(abortError);
+
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
+    expect(init?.signal).toBe(controller.signal);
+  });
+
+  it("passes signal into getCase fetch init and re-throws AbortError", async () => {
+    const controller = new AbortController();
+    const abortError = new DOMException("The operation was aborted.", "AbortError");
+    const fetchMock = vi.fn().mockRejectedValue(abortError);
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getCase(sampleCaseDetail.id, controller.signal)).rejects.toBe(abortError);
+
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
+    expect(init?.signal).toBe(controller.signal);
   });
 });

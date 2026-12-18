@@ -1,5 +1,27 @@
 import type { ApiClientError } from "@/api/cases";
 
+const FIELD_LABELS: Record<string, string> = {
+  patient_ref: "Patient ref",
+  created_by: "Created by",
+  assigned_to: "Assigned to",
+  to_status: "Target status",
+  expected_version: "Version",
+  title: "Title",
+  summary: "Summary",
+  priority: "Priority",
+  note: "Note",
+  actor: "Actor",
+};
+
+/**
+ * Maps API snake_case field keys to concise labels for error lists.
+ *
+ * @param field - Raw field name from the API `fields` map.
+ */
+function formatFieldLabel(field: string): string {
+  return FIELD_LABELS[field] ?? field.replace(/_/g, " ");
+}
+
 interface ApiErrorViewProps {
   /** API client error to display, or a plain message for non-API failures. */
   error: ApiClientError | { detail: string; errorCode?: string; fields?: Record<string, string[]> };
@@ -24,7 +46,7 @@ export function ApiErrorView({ error }: ApiErrorViewProps) {
         <ul className="api-error__fields">
           {Object.entries(fields).map(([fieldName, messages]) => (
             <li key={fieldName}>
-              <strong>{fieldName}:</strong> {messages.join(" ")}
+              <strong>{formatFieldLabel(fieldName)}:</strong> {messages.join(" ")}
             </li>
           ))}
         </ul>

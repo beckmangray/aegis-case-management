@@ -5,6 +5,9 @@ from __future__ import annotations
 import uuid
 
 from django.db import models
+from django.db.models import Value
+from django.db.models.functions import Length
+from django.db.models.lookups import LessThanOrEqual
 
 from cases.exceptions import TransitionHistoryImmutableError
 
@@ -44,13 +47,11 @@ class Case(models.Model):
         max_length=16,
         choices=CasePriority.choices,
         default=CasePriority.MEDIUM,
-        db_index=True,
     )
     status = models.CharField(
         max_length=16,
         choices=CaseStatus.choices,
         default=CaseStatus.DRAFT,
-        db_index=True,
     )
     version = models.PositiveIntegerField(default=1)
     created_by = models.CharField(max_length=120)
@@ -65,11 +66,24 @@ class Case(models.Model):
         indexes = [
             models.Index(fields=["status", "-created_at"]),
             models.Index(fields=["priority", "-created_at"]),
+            models.Index(fields=["-created_at", "-case_number"], name="cases_case_created_num_idx"),
         ]
         constraints = [
             models.CheckConstraint(
                 name="cases_case_version_gte_1",
                 condition=models.Q(version__gte=1),
+            ),
+            models.CheckConstraint(
+                name="cases_case_status_valid",
+                condition=models.Q(status__in=CaseStatus.values),
+            ),
+            models.CheckConstraint(
+                name="cases_case_priority_valid",
+                condition=models.Q(priority__in=CasePriority.values),
+            ),
+            models.CheckConstraint(
+                name="cases_case_summary_max_len",
+                condition=LessThanOrEqual(Length("summary"), Value(MAX_SUMMARY_LENGTH)),
             ),
         ]
 
@@ -145,7 +159,12 @@ class CaseTransition(models.Model):
     objects = CaseTransitionManager()
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    case = models.ForeignKey(Case, on_delete=models.PROTECT, related_name="transitions")
+    case = models.ForeignKey(
+        Case,
+        on_delete=models.PROTECT,
+        related_name="transitions",
+        db_index=False,
+    )
     sequence = models.PositiveIntegerField()
     from_status = models.CharField(
         max_length=16,
@@ -163,9 +182,6 @@ class CaseTransition(models.Model):
 
         base_manager_name = "objects"
         ordering = ["sequence"]
-        indexes = [
-            models.Index(fields=["case", "created_at"]),
-        ]
         constraints = [
             models.UniqueConstraint(
                 fields=["case", "sequence"],
@@ -179,6 +195,19 @@ class CaseTransition(models.Model):
                 name="cases_transition_rejected_note_required",
                 condition=~models.Q(to_status=CaseStatus.REJECTED)
                 | models.Q(note__regex=r"[^[:space:]]"),
+            ),
+            models.CheckConstraint(
+                name="cases_transition_from_status_valid",
+                condition=models.Q(from_status__isnull=True)
+                | models.Q(from_status__in=CaseStatus.values),
+            ),
+            models.CheckConstraint(
+                name="cases_transition_to_status_valid",
+                condition=models.Q(to_status__in=CaseStatus.values),
+            ),
+            models.CheckConstraint(
+                name="cases_transition_note_max_len",
+                condition=LessThanOrEqual(Length("note"), Value(MAX_NOTE_LENGTH)),
             ),
         ]
 

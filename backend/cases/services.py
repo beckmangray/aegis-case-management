@@ -8,7 +8,7 @@ from uuid import UUID
 
 import structlog
 from django.db import connection, transaction
-from django.db.models import Max, Prefetch
+from django.db.models import Max, Prefetch, prefetch_related_objects
 
 from cases.exceptions import (
     CaseNotEditableError,
@@ -104,6 +104,25 @@ def is_case_editable(status: str) -> bool:
     return CaseStatus(status) in EDITABLE_STATUSES
 
 
+def _prefetch_ordered_transitions(case: Case) -> Case:
+    """Attach transition history ordered by sequence on an in-memory case row.
+
+    Args:
+        case: Case instance to prefetch related transitions for.
+
+    Returns:
+        The same case instance with ``transitions`` cached in sequence order.
+    """
+    prefetch_related_objects(
+        [case],
+        Prefetch(
+            "transitions",
+            queryset=CaseTransition.objects.order_by("sequence"),
+        ),
+    )
+    return case
+
+
 def get_case(*, case_id: UUID) -> Case:
     """Load a case with transitions prefetched in sequence order.
 
@@ -190,6 +209,7 @@ def create_case(*, case_input: CreateCaseInput) -> Case:
             actor=case_input.created_by,
             note="Case created.",
         )
+        _prefetch_ordered_transitions(case)
     logger.info(
         "Case created",
         case_id=str(case.id),
@@ -198,7 +218,7 @@ def create_case(*, case_input: CreateCaseInput) -> Case:
         version=case.version,
         sequence=1,
     )
-    return get_case(case_id=case.id)
+    return case
 
 
 def _has_update_field(update_input: UpdateCaseInput, field_name: str) -> bool:
@@ -247,20 +267,24 @@ def update_case(*, case_id: UUID, update_input: UpdateCaseInput) -> Case:
         if CaseStatus(case.status) not in EDITABLE_STATUSES:
             raise CaseNotEditableError()
 
-        if _has_update_field(update_input, "title") and isinstance(update_input.title, str):
+        updated_fields: list[str] = []
+        if _has_update_field(update_input, "title"):
             case.title = update_input.title
-        if _has_update_field(update_input, "summary") and isinstance(update_input.summary, str):
+            updated_fields.append("title")
+        if _has_update_field(update_input, "summary"):
             case.summary = update_input.summary
-        if _has_update_field(update_input, "priority") and isinstance(update_input.priority, str):
+            updated_fields.append("summary")
+        if _has_update_field(update_input, "priority"):
             case.priority = update_input.priority
-        if _has_update_field(update_input, "assigned_to") and isinstance(
-            update_input.assigned_to,
-            str,
-        ):
+            updated_fields.append("priority")
+        if _has_update_field(update_input, "assigned_to"):
             case.assigned_to = update_input.assigned_to
+            updated_fields.append("assigned_to")
 
         case.version += 1
-        case.save()
+        updated_fields.extend(["version", "updated_at"])
+        case.save(update_fields=updated_fields)
+        _prefetch_ordered_transitions(case)
 
     logger.info(
         "Case updated",
@@ -269,7 +293,7 @@ def update_case(*, case_id: UUID, update_input: UpdateCaseInput) -> Case:
         status=case.status,
         version=case.version,
     )
-    return get_case(case_id=case.id)
+    return case
 
 
 def transition_case(*, case_id: UUID, transition_input: TransitionCaseInput) -> Case:
@@ -316,7 +340,7 @@ def transition_case(*, case_id: UUID, transition_input: TransitionCaseInput) -> 
         previous_status = case.status
         case.status = target_status.value
         case.version += 1
-        case.save()
+        case.save(update_fields=["status", "version", "updated_at"])
 
         CaseTransition.objects.create(
             case=case,
@@ -326,6 +350,7 @@ def transition_case(*, case_id: UUID, transition_input: TransitionCaseInput) -> 
             actor=transition_input.actor,
             note=note_text,
         )
+        _prefetch_ordered_transitions(case)
 
     logger.info(
         "Case transitioned",
@@ -336,4 +361,4 @@ def transition_case(*, case_id: UUID, transition_input: TransitionCaseInput) -> 
         version=case.version,
         sequence=next_sequence,
     )
-    return get_case(case_id=case.id)
+    return case

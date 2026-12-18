@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { ApiClientError, createCase } from "@/api/cases";
+import { ApiClientError, createCase, toApiClientError } from "@/api/cases";
 import { ApiErrorView } from "@/components/ApiErrorView";
 import { PriorityBadge, StatusBadge } from "@/components/StatusBadge";
 import {
@@ -78,6 +78,10 @@ export function CaseListPane({
   const [createLoading, setCreateLoading] = useState(false);
   const [createError, setCreateError] = useState<ApiClientError | null>(null);
 
+  const clearCreateError = () => {
+    setCreateError(null);
+  };
+
   const handleCreateSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setCreateLoading(true);
@@ -96,7 +100,7 @@ export function CaseListPane({
         setFormOpen(false);
         onCaseCreated(detail);
       } catch (error) {
-        setCreateError(error instanceof ApiClientError ? error : null);
+        setCreateError(toApiClientError(error, "Unable to create the case."));
       } finally {
         setCreateLoading(false);
       }
@@ -120,7 +124,7 @@ export function CaseListPane({
       </header>
 
       {formOpen && (
-        <form className="new-case-form" onSubmit={handleCreateSubmit}>
+        <form className="new-case-form" noValidate onSubmit={handleCreateSubmit}>
           <h3>Create case</h3>
           <label>
             Patient ref
@@ -129,6 +133,7 @@ export function CaseListPane({
               maxLength={64}
               value={form.patient_ref}
               onChange={(e) => {
+                clearCreateError();
                 setForm((prev) => ({ ...prev, patient_ref: e.target.value }));
               }}
             />
@@ -140,6 +145,7 @@ export function CaseListPane({
               maxLength={200}
               value={form.title}
               onChange={(e) => {
+                clearCreateError();
                 setForm((prev) => ({ ...prev, title: e.target.value }));
               }}
             />
@@ -151,15 +157,18 @@ export function CaseListPane({
               rows={3}
               value={form.summary}
               onChange={(e) => {
+                clearCreateError();
                 setForm((prev) => ({ ...prev, summary: e.target.value }));
               }}
             />
           </label>
           <label>
-            Priority
+            Case priority
             <select
+              aria-label="Case priority"
               value={form.priority}
               onChange={(e) => {
+                clearCreateError();
                 const value = e.target.value;
                 if (value === "LOW" || value === "MEDIUM" || value === "HIGH") {
                   setForm((prev) => ({ ...prev, priority: value }));
@@ -180,6 +189,7 @@ export function CaseListPane({
               maxLength={120}
               value={form.created_by}
               onChange={(e) => {
+                clearCreateError();
                 setForm((prev) => ({ ...prev, created_by: e.target.value }));
               }}
             />
@@ -190,6 +200,7 @@ export function CaseListPane({
               maxLength={120}
               value={form.assigned_to}
               onChange={(e) => {
+                clearCreateError();
                 setForm((prev) => ({ ...prev, assigned_to: e.target.value }));
               }}
             />
@@ -203,8 +214,9 @@ export function CaseListPane({
 
       <div className="filters">
         <label>
-          Status
+          Filter status
           <select
+            aria-label="Filter by status"
             value={statusFilter}
             onChange={(e) => {
               const value = e.target.value;
@@ -232,8 +244,9 @@ export function CaseListPane({
           </select>
         </label>
         <label>
-          Priority
+          Filter priority
           <select
+            aria-label="Filter by priority"
             value={priorityFilter}
             onChange={(e) => {
               const value = e.target.value;
@@ -292,7 +305,7 @@ export function CaseListPane({
 
       {listLoading && <p className="pane-message">Loading cases…</p>}
 
-      {!listLoading && cases.length === 0 && (
+      {!listLoading && listError === null && cases.length === 0 && (
         <p className="pane-message">No cases match the current filters.</p>
       )}
 

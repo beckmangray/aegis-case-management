@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ApiClientError, transitionCase } from "@/api/cases";
+import { ApiClientError, toApiClientError, transitionCase } from "@/api/cases";
 import { ApiErrorView } from "@/components/ApiErrorView";
 import { MetadataEditForm } from "@/components/MetadataEditForm";
 import { PriorityBadge, StatusBadge, VersionBadge } from "@/components/StatusBadge";
@@ -101,7 +101,7 @@ export function CaseDetailPane({
         setNote("");
         handleDetailUpdated(updated);
       } catch (error) {
-        setTransitionError(error instanceof ApiClientError ? error : null);
+        setTransitionError(toApiClientError(error, "Unable to apply the workflow transition."));
       } finally {
         setTransitionLoading(false);
       }
@@ -199,6 +199,7 @@ export function CaseDetailPane({
                 maxLength={120}
                 value={actor}
                 onChange={(e) => {
+                  setTransitionError(null);
                   setActor(e.target.value);
                 }}
               />
@@ -210,6 +211,7 @@ export function CaseDetailPane({
                 rows={3}
                 value={note}
                 onChange={(e) => {
+                  setTransitionError(null);
                   setNote(e.target.value);
                 }}
               />

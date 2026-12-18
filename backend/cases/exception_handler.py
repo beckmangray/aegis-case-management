@@ -18,6 +18,7 @@ from rest_framework.response import Response
 from rest_framework.views import exception_handler as drf_default_handler
 
 from cases.exceptions import CaseServiceError
+from config.logging import get_trace_id
 
 logger = structlog.get_logger()
 
@@ -160,7 +161,11 @@ def api_exception_handler(exc: Exception, context: dict[str, Any]) -> Response |
             status=response.status_code,
         )
 
-    logger.error("Unhandled API exception", exc_info=True)
+    logger.error(
+        "Unhandled API exception",
+        exception_type=type(exc).__name__,
+        trace_id=get_trace_id(),
+    )
     return Response(
         {
             "error_code": "INTERNAL_SERVER_ERROR",

@@ -9,9 +9,48 @@ from django.db import IntegrityError
 from django.db.models import ProtectedError
 
 from cases.exceptions import TransitionHistoryImmutableError
-from cases.models import CaseStatus, CaseTransition
+from cases.models import MAX_NOTE_LENGTH, MAX_SUMMARY_LENGTH, Case, CaseStatus, CaseTransition
 
 CASE_NUMBER_PATTERN = re.compile(r"^CASE-[0-9]{6,}$")
+
+
+@pytest.mark.django_db
+def test_check_constraint_rejects_invalid_case_status(sample_case_factory) -> None:
+    """Database rejects status values outside ``CaseStatus`` choices."""
+    case = sample_case_factory()
+    with pytest.raises(IntegrityError):
+        Case.objects.filter(pk=case.pk).update(status="INVALID")
+
+
+@pytest.mark.django_db
+def test_check_constraint_rejects_invalid_case_priority(sample_case_factory) -> None:
+    """Database rejects priority values outside ``CasePriority`` choices."""
+    case = sample_case_factory()
+    with pytest.raises(IntegrityError):
+        Case.objects.filter(pk=case.pk).update(priority="INVALID")
+
+
+@pytest.mark.django_db
+def test_check_constraint_rejects_overlong_case_summary(sample_case_factory) -> None:
+    """Summary text longer than ``MAX_SUMMARY_LENGTH`` violates a check constraint."""
+    case = sample_case_factory()
+    with pytest.raises(IntegrityError):
+        Case.objects.filter(pk=case.pk).update(summary="s" * (MAX_SUMMARY_LENGTH + 1))
+
+
+@pytest.mark.django_db
+def test_check_constraint_rejects_overlong_transition_note(sample_case_factory) -> None:
+    """Transition notes longer than ``MAX_NOTE_LENGTH`` violate a check constraint."""
+    case = sample_case_factory(status=CaseStatus.IN_REVIEW)
+    with pytest.raises(IntegrityError):
+        CaseTransition.objects.create(
+            case=case,
+            sequence=99,
+            from_status=CaseStatus.IN_REVIEW,
+            to_status=CaseStatus.APPROVED,
+            actor="test.actor",
+            note="n" * (MAX_NOTE_LENGTH + 1),
+        )
 
 
 @pytest.mark.django_db

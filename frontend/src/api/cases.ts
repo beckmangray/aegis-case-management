@@ -40,9 +40,32 @@ export class ApiClientError extends Error {
   }
 }
 
+/**
+ * Returns whether `error` represents an intentional `fetch` abort.
+ *
+ * @param error - Value caught from `fetch` or related APIs.
+ */
+export function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "AbortError";
+}
+
+/**
+ * Normalizes caught values into {@link ApiClientError} for UI handling.
+ *
+ * @param error - Caught rejection or throw value.
+ * @param fallbackDetail - Message when the error is not already an {@link ApiClientError}.
+ */
+export function toApiClientError(error: unknown, fallbackDetail: string): ApiClientError {
+  if (error instanceof ApiClientError) {
+    return error;
+  }
+  return new ApiClientError(0, "UNEXPECTED_ERROR", fallbackDetail);
+}
+
 interface FetchJsonOptions {
   method: "GET" | "POST" | "PATCH";
   body?: unknown;
+  signal?: AbortSignal;
 }
 
 async function readResponseJson(response: Response): Promise<unknown> {
@@ -66,11 +89,18 @@ async function fetchJson<T>(
     method: options.method,
     headers: options.body !== undefined ? { "Content-Type": "application/json" } : undefined,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    signal: options.signal,
   };
   let response: Response;
   try {
     response = await fetch(url, init);
-  } catch {
+  } catch (error) {
+    if (isAbortError(error) || options.signal?.aborted === true) {
+      if (isAbortError(error)) {
+        throw error;
+      }
+      throw new DOMException("The operation was aborted.", "AbortError");
+    }
     throw new ApiClientError(0, "NETWORK_ERROR", "Unable to reach the case API.");
   }
   const body = await readResponseJson(response);
@@ -118,24 +148,29 @@ function buildListCasesUrl(params: ListCasesParams): string {
  * List cases with optional filters and page-number pagination.
  *
  * @param params - Filter and pagination parameters (never uses `next`/`previous` URLs).
+ * @param signal - Optional abort signal for canceling an in-flight request.
  * @returns Paginated case summaries.
  * @throws {@link ApiClientError} When the API returns a non-success status.
  */
-export function listCases(params: ListCasesParams): Promise<PaginatedCaseList> {
+export function listCases(
+  params: ListCasesParams,
+  signal?: AbortSignal,
+): Promise<PaginatedCaseList> {
   const url = buildListCasesUrl(params);
-  return fetchJson(url, { method: "GET" }, parsePaginatedCaseList);
+  return fetchJson(url, { method: "GET", signal }, parsePaginatedCaseList);
 }
 
 /**
  * Fetch a single case with workflow metadata and transition history.
  *
  * @param id - Case UUID.
+ * @param signal - Optional abort signal for canceling an in-flight request.
  * @returns Full case detail.
  * @throws {@link ApiClientError} When the case is missing or the response is invalid.
  */
-export function getCase(id: string): Promise<CaseDetail> {
+export function getCase(id: string, signal?: AbortSignal): Promise<CaseDetail> {
   const url = `${CASES_BASE_PATH}${encodeURIComponent(id)}/`;
-  return fetchJson(url, { method: "GET" }, parseCaseDetail);
+  return fetchJson(url, { method: "GET", signal }, parseCaseDetail);
 }
 
 /**

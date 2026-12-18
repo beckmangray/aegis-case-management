@@ -25,6 +25,24 @@ UPDATE_ALLOWED_FIELDS = frozenset(
 )
 TRANSITION_ALLOWED_FIELDS = frozenset({"to_status", "actor", "note", "expected_version"})
 
+READ_ONLY_SERVER_FIELDS = frozenset(
+    {"id", "case_number", "version", "created_by", "created_at", "updated_at"},
+)
+
+STRING_PAYLOAD_FIELDS = frozenset(
+    {
+        "patient_ref",
+        "title",
+        "created_by",
+        "summary",
+        "priority",
+        "assigned_to",
+        "to_status",
+        "actor",
+        "note",
+    },
+)
+
 
 def _reject_unknown_keys(
     *,
@@ -42,136 +60,70 @@ def _reject_unknown_keys(
     Raises:
         ReadOnlyFieldError: When a disallowed or read-only key is present.
     """
-    for key in payload:
-        if key in allowed_fields:
-            continue
-        if key == "status":
-            raise ReadOnlyFieldError(
-                error_code="STATUS_READ_ONLY",
-                detail="The status field cannot be changed through this endpoint.",
-            )
-        if key == "patient_ref" and patch_patient_ref_error:
-            raise ReadOnlyFieldError(
-                error_code="PATIENT_REF_IMMUTABLE",
-                detail="The patient_ref field cannot be changed after creation.",
-            )
+    disallowed = {key for key in payload if key not in allowed_fields}
+    if not disallowed:
+        return
+    if "status" in disallowed:
+        raise ReadOnlyFieldError(
+            error_code="STATUS_READ_ONLY",
+            detail="The status field cannot be changed through this endpoint.",
+        )
+    if patch_patient_ref_error and "patient_ref" in disallowed:
+        raise ReadOnlyFieldError(
+            error_code="PATIENT_REF_IMMUTABLE",
+            detail="The patient_ref field cannot be changed after creation.",
+        )
+    if disallowed & READ_ONLY_SERVER_FIELDS or (
+        not patch_patient_ref_error and "patient_ref" in disallowed
+    ):
         raise ReadOnlyFieldError(
             error_code="READ_ONLY_FIELD",
             detail="One or more submitted fields are read-only.",
         )
+    raise ReadOnlyFieldError(
+        error_code="UNKNOWN_FIELD",
+        detail="One or more submitted fields are not recognized.",
+    )
 
 
-def _require_non_blank_string(
-    *,
-    field_name: str,
-    value: Any,
-    max_length: int,
-) -> str:
-    """Validate a required trimmed string field.
-
-    Args:
-        field_name: Serializer field name for error reporting.
-        value: Raw input value.
-        max_length: Maximum allowed length after trimming.
-
-    Returns:
-        Trimmed string value.
-
-    Raises:
-        ValidationError: When null, blank, or too long.
-    """
-    if value is None:
-        raise serializers.ValidationError({field_name: ["This field may not be null."]})
-    if not isinstance(value, str):
-        raise serializers.ValidationError({field_name: ["This field must be a string."]})
-    trimmed = value.strip()
-    if not trimmed:
-        raise serializers.ValidationError({field_name: ["This field may not be blank."]})
-    if len(trimmed) > max_length:
-        raise serializers.ValidationError(
-            {field_name: [f"Ensure this field has no more than {max_length} characters."]},
-        )
-    return trimmed
-
-
-def _optional_trimmed_string(
-    *,
-    field_name: str,
-    value: Any,
-    max_length: int,
-    allow_blank: bool = True,
-) -> str:
-    """Validate an optional trimmed string field.
+def _reject_invalid_json_types(raw_payload: dict[str, Any]) -> None:
+    """Reject wrong JSON value types before DRF fields coerce them.
 
     Args:
-        field_name: Serializer field name for error reporting.
-        value: Raw input value.
-        max_length: Maximum allowed length after trimming.
-        allow_blank: Whether an empty string is permitted.
-
-    Returns:
-        Trimmed string value.
+        raw_payload: Unvalidated incoming JSON object.
 
     Raises:
-        ValidationError: When null or too long.
+        ValidationError: When a field has an incompatible JSON type.
     """
-    if value is None:
-        raise serializers.ValidationError({field_name: ["This field may not be null."]})
-    if not isinstance(value, str):
-        raise serializers.ValidationError({field_name: ["This field must be a string."]})
-    trimmed = value.strip()
-    if not allow_blank and not trimmed:
-        raise serializers.ValidationError({field_name: ["This field may not be blank."]})
-    if len(trimmed) > max_length:
-        raise serializers.ValidationError(
-            {field_name: [f"Ensure this field has no more than {max_length} characters."]},
-        )
-    return trimmed
+    for field_name in STRING_PAYLOAD_FIELDS:
+        if field_name not in raw_payload:
+            continue
+        value = raw_payload[field_name]
+        if value is not None and not isinstance(value, str):
+            raise serializers.ValidationError(
+                {field_name: ["This field must be a string."]},
+            )
+    if "expected_version" in raw_payload:
+        value = raw_payload["expected_version"]
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+            raise serializers.ValidationError(
+                {"expected_version": ["This field must be an integer."]},
+            )
 
 
-def _parse_expected_version(value: Any) -> int | None:
-    """Parse optional expected_version integers.
+def _trim_string(value: str) -> str:
+    """Return a whitespace-trimmed string value.
 
     Args:
-        value: Raw JSON value.
+        value: Validated string value from DRF field parsing.
 
     Returns:
-        Parsed integer or None when omitted.
-
-    Raises:
-        ValidationError: When null or not an integer >= 1.
+        Trimmed string.
     """
-    if value is None:
-        raise serializers.ValidationError(
-            {"expected_version": ["This field may not be null."]},
-        )
-    if not isinstance(value, int) or isinstance(value, bool):
-        raise serializers.ValidationError(
-            {"expected_version": ["This field must be an integer."]},
-        )
-    if value < 1:
-        raise serializers.ValidationError(
-            {"expected_version": ["Ensure this value is greater than or equal to 1."]},
-        )
-    return value
+    return value.strip()
 
 
 INVALID_CHOICE_MESSAGE = "Must be one of the allowed choices."
-
-
-def _reject_boolean_expected_version(payload: dict[str, Any]) -> None:
-    """Reject JSON booleans before DRF IntegerField coerces them to integers.
-
-    Args:
-        payload: Raw incoming JSON object.
-
-    Raises:
-        ValidationError: When expected_version is a boolean.
-    """
-    if "expected_version" in payload and isinstance(payload["expected_version"], bool):
-        raise serializers.ValidationError(
-            {"expected_version": ["This field must be an integer."]},
-        )
 
 
 class CreateCaseSerializer(serializers.Serializer):
@@ -214,10 +166,11 @@ class CreateCaseSerializer(serializers.Serializer):
         if not isinstance(raw_payload, dict):
             raise serializers.ValidationError("The request payload must be a JSON object.")
         _reject_unknown_keys(payload=raw_payload, allowed_fields=CREATE_ALLOWED_FIELDS)
+        _reject_invalid_json_types(raw_payload)
         return super().to_internal_value(raw_payload)
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        """Apply trimming and length rules.
+        """Apply trimming rules to validated string fields.
 
         Args:
             attrs: Parsed field attributes.
@@ -225,35 +178,11 @@ class CreateCaseSerializer(serializers.Serializer):
         Returns:
             Validated attributes ready for CreateCaseInput construction.
         """
-        attrs["patient_ref"] = _require_non_blank_string(
-            field_name="patient_ref",
-            value=attrs.get("patient_ref"),
-            max_length=64,
-        )
-        attrs["title"] = _require_non_blank_string(
-            field_name="title",
-            value=attrs.get("title"),
-            max_length=200,
-        )
-        attrs["created_by"] = _require_non_blank_string(
-            field_name="created_by",
-            value=attrs.get("created_by"),
-            max_length=120,
-        )
-        summary_value = attrs.get("summary", "")
-        attrs["summary"] = _optional_trimmed_string(
-            field_name="summary",
-            value=summary_value,
-            max_length=MAX_SUMMARY_LENGTH,
-            allow_blank=True,
-        )
-        assigned_value = attrs.get("assigned_to", "")
-        attrs["assigned_to"] = _optional_trimmed_string(
-            field_name="assigned_to",
-            value=assigned_value,
-            max_length=120,
-            allow_blank=True,
-        )
+        attrs["patient_ref"] = _trim_string(attrs["patient_ref"])
+        attrs["title"] = _trim_string(attrs["title"])
+        attrs["created_by"] = _trim_string(attrs["created_by"])
+        attrs["summary"] = _trim_string(attrs.get("summary", ""))
+        attrs["assigned_to"] = _trim_string(attrs.get("assigned_to", ""))
         return attrs
 
 
@@ -297,7 +226,7 @@ class UpdateCaseSerializer(serializers.Serializer):
             allowed_fields=UPDATE_ALLOWED_FIELDS,
             patch_patient_ref_error=True,
         )
-        _reject_boolean_expected_version(raw_payload)
+        _reject_invalid_json_types(raw_payload)
         return super().to_internal_value(raw_payload)
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
@@ -309,29 +238,9 @@ class UpdateCaseSerializer(serializers.Serializer):
         Returns:
             Validated attributes including only provided keys.
         """
-        initial = self.initial_data
-        if "title" in initial:
-            attrs["title"] = _require_non_blank_string(
-                field_name="title",
-                value=attrs.get("title"),
-                max_length=200,
-            )
-        if "summary" in initial:
-            attrs["summary"] = _optional_trimmed_string(
-                field_name="summary",
-                value=attrs.get("summary"),
-                max_length=MAX_SUMMARY_LENGTH,
-                allow_blank=True,
-            )
-        if "assigned_to" in initial:
-            attrs["assigned_to"] = _optional_trimmed_string(
-                field_name="assigned_to",
-                value=attrs.get("assigned_to"),
-                max_length=120,
-                allow_blank=True,
-            )
-        if "expected_version" in initial:
-            attrs["expected_version"] = _parse_expected_version(attrs.get("expected_version"))
+        for field_name in ("title", "summary", "assigned_to"):
+            if field_name in attrs:
+                attrs[field_name] = _trim_string(attrs[field_name])
         return attrs
 
 
@@ -365,7 +274,7 @@ class TransitionCaseSerializer(serializers.Serializer):
         if not isinstance(raw_payload, dict):
             raise serializers.ValidationError("The request payload must be a JSON object.")
         _reject_unknown_keys(payload=raw_payload, allowed_fields=TRANSITION_ALLOWED_FIELDS)
-        _reject_boolean_expected_version(raw_payload)
+        _reject_invalid_json_types(raw_payload)
         return super().to_internal_value(raw_payload)
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
@@ -377,21 +286,8 @@ class TransitionCaseSerializer(serializers.Serializer):
         Returns:
             Validated transition attributes.
         """
-        initial = self.initial_data
-        attrs["actor"] = _require_non_blank_string(
-            field_name="actor",
-            value=attrs.get("actor"),
-            max_length=120,
-        )
-        note_value = attrs.get("note", "")
-        attrs["note"] = _optional_trimmed_string(
-            field_name="note",
-            value=note_value,
-            max_length=MAX_NOTE_LENGTH,
-            allow_blank=True,
-        )
-        if "expected_version" in initial:
-            attrs["expected_version"] = _parse_expected_version(attrs.get("expected_version"))
+        attrs["actor"] = _trim_string(attrs["actor"])
+        attrs["note"] = _trim_string(attrs.get("note", ""))
         return attrs
 
 

@@ -41,6 +41,37 @@ def get_trace_id() -> str:
     return _trace_id_var.get()
 
 
+def _scrub_sensitive_structure(
+    value: object,
+    *,
+    sensitive_lower: frozenset[str],
+) -> object:
+    """Recursively remove sensitive keys from nested mappings and sequences.
+
+    Args:
+        value: Arbitrary log event fragment.
+        sensitive_lower: Lowercased sensitive field names.
+
+    Returns:
+        Structure with sensitive keys stripped at any depth.
+    """
+    if isinstance(value, dict):
+        return {
+            key: _scrub_sensitive_structure(item, sensitive_lower=sensitive_lower)
+            for key, item in value.items()
+            if key.lower() not in sensitive_lower
+        }
+    if isinstance(value, list):
+        return [
+            _scrub_sensitive_structure(item, sensitive_lower=sensitive_lower) for item in value
+        ]
+    if isinstance(value, tuple):
+        return tuple(
+            _scrub_sensitive_structure(item, sensitive_lower=sensitive_lower) for item in value
+        )
+    return value
+
+
 def redact_sensitive_fields(
     _logger: logging.Logger,
     _method_name: str,
@@ -56,9 +87,9 @@ def redact_sensitive_fields(
     Returns:
         Event dictionary with sensitive keys removed using case-insensitive matching.
     """
-    sensitive_lower = {field_name.lower() for field_name in SENSITIVE_LOG_FIELDS}
+    sensitive_lower = frozenset(field_name.lower() for field_name in SENSITIVE_LOG_FIELDS)
     return {
-        key: value
+        key: _scrub_sensitive_structure(value, sensitive_lower=sensitive_lower)
         for key, value in event_dict.items()
         if key.lower() not in sensitive_lower
     }
@@ -89,8 +120,8 @@ def configure_structlog(*, service_name: str, app_env: str) -> None:
         processors=[
             structlog.processors.TimeStamper(fmt="iso", utc=True, key="timestamp"),
             add_required_fields,
-            redact_sensitive_fields,
             structlog.processors.format_exc_info,
+            redact_sensitive_fields,
             structlog.processors.JSONRenderer(),
         ],
         wrapper_class=structlog.make_filtering_bound_logger(logging.INFO),

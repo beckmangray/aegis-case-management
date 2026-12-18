@@ -6,10 +6,13 @@ import os
 from pathlib import Path
 
 import dj_database_url
+from django.core.exceptions import ImproperlyConfigured
 
 from config.logging import configure_structlog
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+DEFAULT_LOCAL_SECRET_KEY = "local-dev-only-change-in-production"
 
 
 def _parse_bool(value: str | None, *, default: bool) -> bool:
@@ -26,10 +29,17 @@ def _parse_csv(value: str | None, *, default: list[str]) -> list[str]:
 
 APP_ENV = os.environ.get("APP_ENV", "local")
 SERVICE_NAME = os.environ.get("SERVICE_NAME", "aegis-cases-api")
-DEBUG = _parse_bool(os.environ.get("DJANGO_DEBUG"), default=True)
+DEBUG = _parse_bool(os.environ.get("DJANGO_DEBUG"), default=(APP_ENV == "local"))
 
 # Local development fallback only; production must supply DJANGO_SECRET_KEY via a secret store.
-SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "local-dev-only-change-in-production")
+SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", DEFAULT_LOCAL_SECRET_KEY)
+
+if APP_ENV != "local":
+    secret_key_value = (SECRET_KEY or "").strip()
+    if not secret_key_value or secret_key_value == DEFAULT_LOCAL_SECRET_KEY:
+        raise ImproperlyConfigured(
+            "DJANGO_SECRET_KEY must be set to a non-default secret outside local development.",
+        )
 
 ALLOWED_HOSTS = _parse_csv(
     os.environ.get("DJANGO_ALLOWED_HOSTS"),

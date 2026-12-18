@@ -102,6 +102,111 @@ def test_is_case_editable_matches_draft_and_rejected_only(
     assert is_case_editable(status_value) is expected_editable
 
 
+def test_create_case_serializer_rejects_unknown_field_typo() -> None:
+    """Unrecognized keys return ``UNKNOWN_FIELD``."""
+    serializer = CreateCaseSerializer(
+        data={
+            "patient_ref": "SYNTH-PAT-UNIT",
+            "title": "Unit title",
+            "created_by": "unit.actor",
+            "titel": "typo",
+        },
+    )
+    with pytest.raises(ReadOnlyFieldError) as exc_info:
+        serializer.is_valid(raise_exception=True)
+    assert exc_info.value.error_code == "UNKNOWN_FIELD"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {
+            "patient_ref": "SYNTH-PAT-UNIT",
+            "title": "Unit title",
+            "created_by": "unit.actor",
+            "titel": "x",
+            "status": "APPROVED",
+        },
+        {
+            "status": "APPROVED",
+            "patient_ref": "SYNTH-PAT-UNIT",
+            "title": "Unit title",
+            "created_by": "unit.actor",
+            "titel": "x",
+        },
+    ],
+)
+def test_create_case_serializer_status_read_only_beats_unknown_field(payload: dict) -> None:
+    """``STATUS_READ_ONLY`` wins over ``UNKNOWN_FIELD`` regardless of key order."""
+    serializer = CreateCaseSerializer(data=payload)
+    with pytest.raises(ReadOnlyFieldError) as exc_info:
+        serializer.is_valid(raise_exception=True)
+    assert exc_info.value.error_code == "STATUS_READ_ONLY"
+
+
+@pytest.mark.parametrize(
+    ("field_name", "bad_value"),
+    [
+        ("patient_ref", 123),
+        ("title", True),
+        ("created_by", 456),
+    ],
+)
+def test_create_case_serializer_rejects_non_string_json_types(
+    field_name: str,
+    bad_value: object,
+) -> None:
+    """Numeric and boolean JSON values are not coerced into strings."""
+    payload = {
+        "patient_ref": "SYNTH-PAT-UNIT",
+        "title": "Unit title",
+        "created_by": "unit.actor",
+    }
+    payload[field_name] = bad_value
+    serializer = CreateCaseSerializer(data=payload)
+    assert serializer.is_valid() is False
+    response = api_exception_handler(
+        ValidationError(serializer.errors),
+        context={},
+    )
+    assert response is not None
+    assert response.data["error_code"] == "VALIDATION_ERROR"
+
+
+def test_update_case_serializer_rejects_string_expected_version() -> None:
+    """String ``expected_version`` values are not coerced to integers."""
+    serializer = UpdateCaseSerializer(
+        data={"title": "Updated", "expected_version": "1"},
+        partial=True,
+    )
+    assert serializer.is_valid() is False
+    response = api_exception_handler(
+        ValidationError(serializer.errors),
+        context={},
+    )
+    assert response is not None
+    assert response.data["error_code"] == "VALIDATION_ERROR"
+    assert "expected_version" in response.data["fields"]
+
+
+def test_redact_sensitive_fields_scrubs_nested_structures() -> None:
+    """Sensitive keys nested in dicts and lists are removed recursively."""
+    event = {
+        "case_id": "id-1",
+        "context": {
+            "patient_ref": "SYNTH-NESTED",
+            "meta": {"note": "nested note", "safe": "ok"},
+        },
+        "items": [{"summary": "list summary"}, {"version": 1}],
+    }
+    redacted = redact_sensitive_fields(logging.getLogger(__name__), "info", event)
+    assert "patient_ref" not in redacted["context"]
+    assert "note" not in redacted["context"]["meta"]
+    assert redacted["context"]["meta"]["safe"] == "ok"
+    assert "summary" not in redacted["items"][0]
+    assert redacted["items"][1]["version"] == 1
+
+
 def test_create_case_serializer_rejects_status_with_status_read_only() -> None:
     """POST payloads cannot set workflow status at creation time."""
     serializer = CreateCaseSerializer(

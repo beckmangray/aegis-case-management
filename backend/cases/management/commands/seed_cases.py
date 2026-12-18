@@ -273,9 +273,6 @@ def _run_seed_workflow(case: Case, seed: SeedCaseDefinition) -> Case:
         return current
     for step in seed.workflow:
         current = step(current)
-    if current.status != seed.target_status.value:
-        msg = f"Seed case {seed.patient_ref} did not reach {seed.target_status}."
-        raise RuntimeError(msg)
     return current
 
 
@@ -293,7 +290,14 @@ class Command(BaseCommand):
         """
         for seed in SEED_DEFINITIONS:
             case = _get_or_create_seed_case(seed)
-            _run_seed_workflow(case, seed)
+            result = _run_seed_workflow(case, seed)
+            if result.status != seed.target_status.value:
+                self.stdout.write(
+                    self.style.WARNING(
+                        f"Skipped {seed.patient_ref} ({seed.title}): already in {result.status}",
+                    ),
+                )
+                continue
             self.stdout.write(
                 self.style.SUCCESS(
                     f"Seeded {seed.patient_ref} ({seed.title}) -> {seed.target_status.value}",

@@ -6,6 +6,7 @@ import pytest
 from django.core.management import call_command
 
 from cases.models import Case, CaseStatus, CaseTransition
+from cases.services import TransitionCaseInput, transition_case
 
 _SEED_PATIENT_REFS: tuple[str, ...] = (
     "SYNTH-PAT-001",
@@ -65,6 +66,26 @@ def test_seed_cases_is_idempotent_on_second_run() -> None:
     assert second_count == first_count == 6
     assert second_statuses == first_statuses
     assert second_transitions == first_transitions
+
+
+@pytest.mark.django_db
+def test_seed_cases_warns_when_draft_seed_advanced_past_target(capsys) -> None:
+    """Re-seeding after manually advancing SYNTH-PAT-001 emits a warning, not an error."""
+    call_command("seed_cases")
+    draft_case = Case.objects.get(patient_ref="SYNTH-PAT-001")
+    transition_case(
+        case_id=draft_case.id,
+        transition_input=TransitionCaseInput(
+            to_status=CaseStatus.IN_REVIEW.value,
+            actor="manual.user",
+            note="Advanced past seed target.",
+            expected_version=draft_case.version,
+        ),
+    )
+    call_command("seed_cases")
+    captured = capsys.readouterr()
+    assert "Skipped SYNTH-PAT-001" in captured.out
+    assert "already in IN_REVIEW" in captured.out
 
 
 @pytest.mark.django_db

@@ -76,6 +76,74 @@ def _transition_payload(
 
 
 @pytest.mark.django_db
+def test_create_case_returns_prefetched_transitions_without_post_commit_get_case(
+    mocker,
+) -> None:
+    """``create_case`` prefetches transitions inside the transaction boundary."""
+    get_case_spy = mocker.patch("cases.services.get_case")
+    created = create_case(
+        case_input=CreateCaseInput(
+            patient_ref="SYNTH-PAT-SVC",
+            title="Service prefetch test",
+            created_by="test.actor",
+            summary="",
+            priority=CasePriority.MEDIUM,
+            assigned_to="",
+        ),
+    )
+    get_case_spy.assert_not_called()
+    assert "transitions" in created._prefetched_objects_cache
+    sequences = list(created.transitions.values_list("sequence", flat=True))
+    assert sequences == [1]
+
+
+@pytest.mark.django_db
+def test_update_case_uses_update_fields_and_prefetches_without_get_case(
+    mocker,
+    sample_case_factory,
+) -> None:
+    """``update_case`` saves only mutated columns and avoids post-commit reload."""
+    case = sample_case_factory(status=CaseStatus.DRAFT)
+    get_case_spy = mocker.patch("cases.services.get_case")
+    save_spy = mocker.spy(Case, "save")
+    updated = update_case(
+        case_id=case.id,
+        update_input=UpdateCaseInput(title="New title", expected_version=case.version),
+    )
+    get_case_spy.assert_not_called()
+    save_spy.assert_called_once()
+    assert save_spy.call_args.kwargs.get("update_fields") == [
+        "title",
+        "version",
+        "updated_at",
+    ]
+    assert list(updated.transitions.values_list("sequence", flat=True)) == [1]
+
+
+@pytest.mark.django_db
+def test_transition_case_uses_update_fields_and_prefetches_without_get_case(
+    mocker,
+    sample_case_factory,
+) -> None:
+    """``transition_case`` saves status/version only and returns prefetched history."""
+    case = sample_case_factory(status=CaseStatus.DRAFT)
+    get_case_spy = mocker.patch("cases.services.get_case")
+    save_spy = mocker.spy(Case, "save")
+    transitioned = transition_case(
+        case_id=case.id,
+        transition_input=_transition_payload(case=case, to_status=CaseStatus.IN_REVIEW),
+    )
+    get_case_spy.assert_not_called()
+    save_spy.assert_called_once()
+    assert save_spy.call_args.kwargs.get("update_fields") == [
+        "status",
+        "version",
+        "updated_at",
+    ]
+    assert list(transitioned.transitions.values_list("sequence", flat=True)) == [1, 2]
+
+
+@pytest.mark.django_db
 def test_transition_case_completes_happy_path_draft_to_completed(sample_case_factory) -> None:
     """Workflow advances through review, approval, and completion with consistent history."""
     case = sample_case_factory(status=CaseStatus.DRAFT)

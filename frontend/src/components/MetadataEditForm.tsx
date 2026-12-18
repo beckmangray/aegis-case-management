@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { ApiClientError, updateCase } from "@/api/cases";
+import { ApiClientError, toApiClientError, updateCase } from "@/api/cases";
 import { ApiErrorView } from "@/components/ApiErrorView";
 import { CASE_PRIORITIES, casePriorityLabel, type CaseDetail, type CasePriority } from "@/types/cases";
 
@@ -67,6 +67,13 @@ export function MetadataEditForm({
   const [saveLoading, setSaveLoading] = useState(false);
   const [saveError, setSaveError] = useState<ApiClientError | null>(null);
 
+  const clearSaveErrors = () => {
+    setSaveError(null);
+    onSaveError(null);
+  };
+
+  const hasChanges = buildUpdatePayload(caseDetail, editForm) !== null;
+
   const handleSaveMetadata = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const payload = buildUpdatePayload(caseDetail, editForm);
@@ -81,7 +88,7 @@ export function MetadataEditForm({
         const updated = await updateCase(caseDetail.id, payload);
         onCaseUpdated(updated);
       } catch (error) {
-        const apiError = error instanceof ApiClientError ? error : null;
+        const apiError = toApiClientError(error, "Unable to save metadata.");
         setSaveError(apiError);
         onSaveError(apiError);
       } finally {
@@ -91,7 +98,7 @@ export function MetadataEditForm({
   };
 
   return (
-    <form className="metadata-form" onSubmit={handleSaveMetadata}>
+    <form className="metadata-form" noValidate onSubmit={handleSaveMetadata}>
       <label>
         Title
         <input
@@ -99,6 +106,7 @@ export function MetadataEditForm({
           maxLength={200}
           value={editForm.title}
           onChange={(e) => {
+            clearSaveErrors();
             setEditForm((prev) => ({ ...prev, title: e.target.value }));
           }}
         />
@@ -110,15 +118,18 @@ export function MetadataEditForm({
           rows={4}
           value={editForm.summary}
           onChange={(e) => {
+            clearSaveErrors();
             setEditForm((prev) => ({ ...prev, summary: e.target.value }));
           }}
         />
       </label>
       <label>
-        Priority
+        Case priority
         <select
+          aria-label="Case priority"
           value={editForm.priority}
           onChange={(e) => {
+            clearSaveErrors();
             const value = e.target.value;
             if (value === "LOW" || value === "MEDIUM" || value === "HIGH") {
               setEditForm((prev) => ({ ...prev, priority: value }));
@@ -138,12 +149,20 @@ export function MetadataEditForm({
           maxLength={120}
           value={editForm.assigned_to}
           onChange={(e) => {
+            clearSaveErrors();
             setEditForm((prev) => ({ ...prev, assigned_to: e.target.value }));
           }}
         />
       </label>
       {saveError !== null && <ApiErrorView error={saveError} />}
-      <button type="submit" className="btn btn-primary" disabled={saveLoading}>
+      {!hasChanges && !saveLoading && (
+        <p className="field-hint">No unsaved changes.</p>
+      )}
+      <button
+        type="submit"
+        className="btn btn-primary"
+        disabled={saveLoading || !hasChanges}
+      >
         {saveLoading ? "Saving…" : "Save metadata"}
       </button>
     </form>

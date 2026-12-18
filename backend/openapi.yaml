@@ -94,7 +94,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/CaseDetail"
         "400":
-          description: Validation or read-only field error
+          description: |
+            Validation failure (``VALIDATION_ERROR``), unrecognized field (``UNKNOWN_FIELD``),
+            read-only field (``READ_ONLY_FIELD``, ``STATUS_READ_ONLY``, ``PATIENT_REF_IMMUTABLE``),
+            or other client error.
           content:
             application/json:
               schema:
